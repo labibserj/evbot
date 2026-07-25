@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>EV-Bot — exploded assembly</title>
+<style>
+  :root{ --amber:#ffc800; --cyan:#3ad6ff; --ink:#0b0d12; --panel:rgba(16,19,28,.82); }
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{height:100%;background:var(--ink);overflow:hidden;
+    font-family:ui-monospace,'Cascadia Code','JetBrains Mono',Consolas,monospace;color:#e8e9ee}
+  #c{position:fixed;inset:0;display:block}
+  .hud{position:fixed;z-index:5;pointer-events:none}
+  #title{top:22px;left:26px}
+  #title h1{font-size:clamp(20px,3.2vw,34px);letter-spacing:.06em;color:#fff;font-weight:800}
+  #title h1 b{color:var(--amber)}
+  #title p{font-size:clamp(10px,1.3vw,13px);color:#9aa0ad;margin-top:6px;letter-spacing:.14em}
+  #legend{right:26px;top:22px;text-align:right;font-size:clamp(10px,1.2vw,12.5px);line-height:1.9;color:#9aa0ad}
+  #legend .k{display:inline-block;width:10px;height:10px;border-radius:50%;margin-left:8px;vertical-align:middle}
+  #bar{bottom:22px;left:50%;transform:translateX(-50%);pointer-events:auto;
+    background:var(--panel);border:1px solid #2a2f3d;border-radius:14px;padding:10px 14px;
+    display:flex;gap:10px;align-items:center;backdrop-filter:blur(6px)}
+  #bar button{pointer-events:auto;cursor:pointer;font:inherit;font-size:12.5px;letter-spacing:.08em;
+    color:#e8e9ee;background:#1a1f2c;border:1px solid #333a4c;border-radius:9px;padding:8px 14px;transition:.18s}
+  #bar button:hover{border-color:var(--amber);color:var(--amber)}
+  #bar button.on{background:var(--amber);color:#111;border-color:var(--amber);font-weight:700}
+  #hint{bottom:76px;left:50%;transform:translateX(-50%);font-size:11px;color:#6c7280;letter-spacing:.12em}
+  @media (max-width:640px){#legend{display:none}}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div class="hud" id="title">
+  <h1>EV-<b>BOT</b> · EXPLODED ASSEMBLY</h1>
+  <p>NUCLEO F446RE × ESP32-S3 · CAN 500 kbps</p>
+</div>
+
+<div class="hud" id="legend">
+  cmd 0x100 <span class="k" style="background:var(--amber)"></span><br>
+  telemetry 0x200/0x201 <span class="k" style="background:var(--cyan)"></span><br>
+  upper deck — comms &amp; sensing<br>
+  lower deck — control &amp; drive
+</div>
+
+<div class="hud" id="hint">DRAG TO ORBIT · SCROLL TO ZOOM</div>
+
+<div class="hud" id="bar">
+  <button id="bExp" class="on">EXPLODED</button>
+  <button id="bSpin" class="on">AUTO-SPIN</button>
+  <button id="bPulse" class="on">CAN TRAFFIC</button>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({canvas, antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0d12);
+scene.fog = new THREE.Fog(0x0b0d12, 26, 60);
+
+const camera = new THREE.PerspectiveCamera(42, 1, .1, 200);
+
+/* lights */
+scene.add(new THREE.AmbientLight(0x8890a8, .55));
+const key = new THREE.DirectionalLight(0xffffff, .9); key.position.set(8,14,6); scene.add(key);
+const rim = new THREE.DirectionalLight(0x3ad6ff, .35); rim.position.set(-10,6,-8); scene.add(rim);
+const warm = new THREE.PointLight(0xffc800, .5, 40); warm.position.set(0,9,0); scene.add(warm);
+
+/* ground grid */
+const grid = new THREE.GridHelper(60, 60, 0x232838, 0x161a26);
+grid.position.y = -2.6; scene.add(grid);
+
+/* ---------- materials ---------- */
+const mat = {
+  acrylic: new THREE.MeshPhongMaterial({color:0x9fd8ff, transparent:true, opacity:.16, shininess:120, side:THREE.DoubleSide}),
+  acrylEdge: new THREE.LineBasicMaterial({color:0x59708c, transparent:true, opacity:.9}),
+  pcbBlue: new THREE.MeshPhongMaterial({color:0x1f5fd0, shininess:60}),
+  pcbBlack:new THREE.MeshPhongMaterial({color:0x16181d, shininess:80}),
+  pcbWhite:new THREE.MeshPhongMaterial({color:0xe9ecf2, shininess:70}),
+  pcbPurple:new THREE.MeshPhongMaterial({color:0x7a35b8, shininess:60}),
+  battery: new THREE.MeshPhongMaterial({color:0x27408f, shininess:30}),
+  red:     new THREE.MeshPhongMaterial({color:0xd23c3c, shininess:60}),
+  servo:   new THREE.MeshPhongMaterial({color:0x2f6fe0, shininess:60}),
+  silver:  new THREE.MeshPhongMaterial({color:0xc9ced8, shininess:140}),
+  tire:    new THREE.MeshPhongMaterial({color:0x191a1d, shininess:15}),
+  hub:     new THREE.MeshPhongMaterial({color:0xf2c400, shininess:80}),
+  strip:   new THREE.MeshPhongMaterial({color:0x551111, emissive:0xff2222, emissiveIntensity:.8}),
+};
+
+/* ---------- helpers ---------- */
+function box(w,h,d,m){ const g=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),m);
+  const e=new THREE.LineSegments(new THREE.EdgesGeometry(g.geometry),
+    new THREE.LineBasicMaterial({color:0x000000,transparent:true,opacity:.35}));
+  g.add(e); return g; }
+
+function labelSprite(text, color='#ffc800'){
+  const pad=18, fs=44;
+  const c=document.createElement('canvas'); const x=c.getContext('2d');
+  x.font=`700 ${fs}px ui-monospace, Consolas, monospace`;
+  const w=x.measureText(text).width;
+  c.width=w+pad*2; c.height=fs+pad*1.4;
+  x.font=`700 ${fs}px ui-monospace, Consolas, monospace`;
+  x.fillStyle='rgba(10,12,18,.72)'; x.fillRect(0,0,c.width,c.height);
+  x.strokeStyle='rgba(255,200,0,.35)'; x.lineWidth=3; x.strokeRect(1.5,1.5,c.width-3,c.height-3);
+  x.fillStyle=color; x.textBaseline='middle';
+  x.fillText(text,pad,c.height/2+2);
+  const t=new THREE.CanvasTexture(c); t.minFilter=THREE.LinearFilter;
+  const s=new THREE.Sprite(new THREE.SpriteMaterial({map:t,transparent:true,depthTest:false}));
+  const k=0.0075; s.scale.set(c.width*k, c.height*k, 1);
+  return s;
+}
+
+/* ---------- decks ---------- */
+const DECK_W=11, DECK_D=6.4, TH=.22;
+function makeDeck(){
+  const g=new THREE.Group();
+  const slab=new THREE.Mesh(new THREE.BoxGeometry(DECK_W,TH,DECK_D), mat.acrylic);
+  const edges=new THREE.LineSegments(new THREE.EdgesGeometry(slab.geometry), mat.acrylEdge);
+  slab.add(edges); g.add(slab);
+  return g;
+}
+const lower=makeDeck(), upper=makeDeck();
+scene.add(lower, upper);
+
+/* module: [deck, x, z, w,h,d, material, label, extra] */
+function addModule(deck,x,z,w,h,d,m,label,labelDy=1.0){
+  const b=box(w,h,d,m); b.position.set(x, TH/2+h/2, z); deck.add(b);
+  if(label){ const s=labelSprite(label); s.position.set(x, TH/2+h+labelDy, z); deck.add(s); }
+  return b;
+}
+
+/* UPPER — comms & sensing (front = +x) */
+addModule(upper,-3.3,-1.1, 1.5,.5,1.0, mat.pcbBlue ,'BUCK + V-DISPLAY');
+addModule(upper,-1.5, 0.9, 1.3,.4,0.9, mat.pcbBlue ,'MCP2515 · S3 SIDE');
+addModule(upper,-0.2,-0.9, 0.8,.3,0.6, mat.pcbBlack,'TXB0108', .8);
+addModule(upper, 1.7, 0.1, 2.3,.35,1.1, mat.pcbBlack,'ESP32-S3 BRAIN');
+addModule(upper,-4.5, 0.6, 0.4,.5,0.4, mat.red     ,'PWR SWITCH', .7);
+addModule(upper,-4.2, 2.1, 0.6,.3,0.5, mat.pcbPurple,'VL53L0X REAR LASER', .7);
+/* HC-SR04 on servo, front */
+const servo=addModule(upper, 4.3, 0.0, 0.7,.7,0.7, mat.servo ,'HC-SR04 + SG90');
+const sonarB=box(1.4,.3,.6,mat.pcbBlue); sonarB.position.set(4.3, TH/2+.7+.15, 0); upper.add(sonarB);
+[-0.35,0.35].forEach(dz=>{ const cyl=new THREE.Mesh(new THREE.CylinderGeometry(.22,.22,.35,24),mat.silver);
+  cyl.rotation.z=Math.PI/2; cyl.position.set(4.3+.35, TH/2+.7+.35, dz); upper.add(cyl); });
+
+/* LOWER — control & drive */
+addModule(lower, 1.5, 0.2, 2.6,.35,1.7, mat.pcbWhite,'NUCLEO F446RE');
+addModule(lower,-0.7, 1.7, 1.3,.4,0.9, mat.pcbBlue ,'MCP2515 · NUCLEO SIDE');   /* corrected: lower deck */
+addModule(lower,-1.3,-1.2, 1.0,.35,0.8, mat.pcbPurple,'TB6612 DRIVER');
+addModule(lower,-3.0, 0.1, 1.8,.6,1.1, mat.battery ,'3S LiPo');
+addModule(lower,-4.0,-1.9, 0.7,.3,0.5, mat.pcbBlue ,'LM393 ENCODER ×2', .7);
+const stripM=addModule(lower,-5.2, 0.0, 0.25,.2,3.4, mat.strip ,'WS2812', .7);
+
+/* wheels + encoder discs (lower) */
+const wheels=[];
+[[3.6,2.9],[3.6,-2.9],[-3.6,2.9],[-3.6,-2.9]].forEach(([x,z])=>{
+  const w=new THREE.Group();
+  const tire=new THREE.Mesh(new THREE.CylinderGeometry(1.25,1.25,.62,36),mat.tire);
+  tire.rotation.x=Math.PI/2;
+  const hub=new THREE.Mesh(new THREE.CylinderGeometry(.7,.7,.66,5),mat.hub);
+  hub.rotation.x=Math.PI/2;
+  w.add(tire,hub); w.position.set(x,-1.15,z); lower.add(w); wheels.push(w);
+});
+/* slotted discs on rear axle pair */
+[[-3.6,2.55],[-3.6,-2.55]].forEach(([x,z])=>{
+  const disc=new THREE.Mesh(new THREE.CylinderGeometry(.8,.8,.06,24,1,false),mat.pcbBlack);
+  disc.rotation.x=Math.PI/2; disc.position.set(x,-1.15,z); lower.add(disc); wheels.push(disc);
+});
+
+/* standoffs (scale with separation) */
+const standMat=new THREE.MeshPhongMaterial({color:0xb8963c, shininess:90, transparent:true, opacity:.85});
+const stands=[[-5,-2.8],[5,-2.8],[-5,2.8],[5,2.8]].map(([x,z])=>{
+  const s=new THREE.Mesh(new THREE.CylinderGeometry(.06,.06,1,10), standMat);
+  s.position.set(x,0,z); scene.add(s); return s;
+});
+
+/* ---------- CAN traffic pulses ---------- */
+const canA=new THREE.Vector3(), canB=new THREE.Vector3();
+function canEnds(){
+  canA.set(-1.5, upper.position.y+TH/2+.2, .9);   /* S3-side module */
+  canB.set(-0.7, lower.position.y+TH/2+.2, 1.7);  /* Nucleo-side module */
+}
+const pulses=[];
+function mkPulse(color, dirDown, phase){
+  const p=new THREE.Mesh(new THREE.SphereGeometry(.11,14,14),
+    new THREE.MeshBasicMaterial({color}));
+  const glow=new THREE.PointLight(color,.55,3.2); p.add(glow);
+  scene.add(p); pulses.push({m:p, down:dirDown, t:phase}); return p;
+}
+mkPulse(0xffc800, true, 0);      /* cmd 0x100 down */
+mkPulse(0x3ad6ff, false, .33);   /* telemetry up */
+mkPulse(0x3ad6ff, false, .66);
+
+/* ---------- state & animation ---------- */
+let explode = 1, explodeTarget = 1;
+let spin = !reduced, showPulse = !reduced;
+let yaw = .7, pitch = .42, dist = 21;
+
+function layout(){
+  const sep = .9 + explode*3.4;          /* deck separation */
+  lower.position.y = -sep*.5;
+  upper.position.y =  sep*.5;
+  stands.forEach(s=>{ s.scale.y = sep; s.position.y = 0; });
+  canEnds();
+}
+function cam(){
+  camera.position.set(Math.sin(yaw)*Math.cos(pitch)*dist, Math.sin(pitch)*dist+1.2, Math.cos(yaw)*Math.cos(pitch)*dist);
+  camera.lookAt(0,.4,0);
+}
+
+/* orbit: pointer drag + wheel */
+let drag=false,px=0,py=0;
+canvas.addEventListener('pointerdown',e=>{drag=true;px=e.clientX;py=e.clientY;});
+addEventListener('pointerup',()=>drag=false);
+addEventListener('pointermove',e=>{ if(!drag)return;
+  yaw -= (e.clientX-px)*.005; pitch = Math.min(1.25,Math.max(.08,pitch+(e.clientY-py)*.004));
+  px=e.clientX;py=e.clientY; });
+addEventListener('wheel',e=>{ dist=Math.min(38,Math.max(11,dist+e.deltaY*.012)); },{passive:true});
+
+/* buttons */
+const bExp=document.getElementById('bExp'), bSpin=document.getElementById('bSpin'), bPulse=document.getElementById('bPulse');
+bExp.onclick =()=>{ explodeTarget = explodeTarget>0.5?0:1; bExp.classList.toggle('on',explodeTarget>0.5);
+                    bExp.textContent = explodeTarget>0.5?'EXPLODED':'ASSEMBLED'; };
+bSpin.onclick=()=>{ spin=!spin; bSpin.classList.toggle('on',spin); };
+bPulse.onclick=()=>{ showPulse=!showPulse; bPulse.classList.toggle('on',showPulse);
+                     pulses.forEach(p=>p.m.visible=showPulse); };
+if(reduced){ bSpin.classList.remove('on'); bPulse.classList.remove('on'); pulses.forEach(p=>p.m.visible=false); }
+
+function resize(){
+  const w=innerWidth,h=innerHeight;
+  renderer.setSize(w,h,false);
+  camera.aspect=w/h; camera.updateProjectionMatrix();
+}
+addEventListener('resize',resize); resize();
+
+const clock=new THREE.Clock();
+function tick(){
+  requestAnimationFrame(tick);
+  const dt=Math.min(clock.getDelta(),.05), t=clock.elapsedTime;
+
+  explode += (explodeTarget-explode)*Math.min(1, dt*3.2);
+  /* gentle breathing when exploded */
+  const breathe = explodeTarget>.5 && !reduced ? Math.sin(t*.7)*.06 : 0;
+  const eSave=explode; explode=Math.max(0,Math.min(1,explode+breathe)); layout(); explode=eSave;
+
+  if(spin) yaw += dt*.16;
+  wheels.forEach(w=>{ if(!reduced) w.rotation.y += dt*1.6; });
+  stripM.material.emissiveIntensity = .55+.45*Math.sin(t*3);
+
+  if(showPulse){
+    pulses.forEach(p=>{
+      p.t=(p.t+dt*.5)%1;
+      const k=p.down? p.t : 1-p.t;
+      p.m.position.lerpVectors(canA,canB,k);
+      /* slight arc */
+      p.m.position.x += Math.sin(k*Math.PI)*.5;
+      p.m.visible = true;
+    });
+  }
+  cam();
+  renderer.render(scene,camera);
+}
+tick();
+</script>
+</body>
+</html>
